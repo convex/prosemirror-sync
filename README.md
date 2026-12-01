@@ -454,13 +454,14 @@ Missing features that aren't currently planned:
 In one terminal, run:
 
 ```sh
-npm run setup
-npm run example
+npm install
+npm run dev
 ```
 
-To make changes to the component and rebuild automatically:
+This sets up a Convex deployment, pushes the example's functions and rebuilds
+the component whenever you change it. In another terminal, start the example
+app:
 
 ```sh
-npm run setup
-npm run dev
+npm run dev:frontend
 ```
