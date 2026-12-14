@@ -315,6 +315,10 @@ your app mid-round-trip, for instance — the extension submits them in the
 background rather than dropping them. `warnOnUnsyncedClose` only covers closing
 the tab, which the browser lets us block; an in-app unmount can't be blocked.
 
+`useBlockNoteSync` destroys its editor when the component unmounts. React's
+`<Activity mode="hidden">` destroys it too, and the hook creates a new editor
+when it's shown again, so undo history and the selection start fresh.
+
 The flush is best-effort: if the request fails (offline, say), the steps are
 lost and `onSyncError` is called. To avoid the situation entirely, keep the
 editor mounted until `collab.sendableSteps(editor.state)` returns null.

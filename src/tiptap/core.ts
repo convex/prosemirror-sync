@@ -5,7 +5,7 @@ import {
   type Editor,
   Extension,
 } from "@tiptap/core";
-import type { EditorState } from "@tiptap/pm/state";
+import { type EditorState, Plugin } from "@tiptap/pm/state";
 import * as collab from "prosemirror-collab";
 import { Step } from "@tiptap/pm/transform";
 import type { SyncApi } from "../client/index.js";
@@ -125,6 +125,9 @@ export function syncExtension(
   >();
   // The server version each editor's latest sync read.
   const readVersions = new Map<Editor, number | null>();
+  // Each unmounted editor's last state. Tiptap's `unmount()` drops the view
+  // without keeping it, so `editor.state` can be stale afterwards.
+  const unmountedStates = new WeakMap<Editor, EditorState>();
 
   async function trySync(editor: Editor) {
     let serverVersion;
@@ -227,9 +230,10 @@ export function syncExtension(
       }
       // Unconfirmed steps outlive the view: they're the only record of these
       // edits, and `warnOnUnsyncedClose` covers tab close but can't cover an
-      // in-app unmount. 'destroy' fires before the view is torn down and the
-      // state is immutable, so it's safe to capture and use afterwards.
-      const state = editor.state;
+      // in-app unmount. 'destroy' fires before the view is torn down, unless
+      // the editor was unmounted first, as BlockNoteView does. The state is
+      // immutable, so it's safe to capture and use afterwards.
+      const state = unmountedStates.get(editor) ?? editor.state;
       if (collab.sendableSteps(state)) {
         void _flushPendingSteps(convex, syncApi, id, state, opts?.debug).then(
           (outcome) => {
@@ -298,9 +302,16 @@ export function syncExtension(
       log("Adding collab plugin", {
         version: initialState.initialVersion,
       });
+      const editor = this.editor;
       return [
         collab.collab({
           version: initialState.initialVersion,
+        }),
+        new Plugin({
+          view: (view) => {
+            unmountedStates.delete(editor);
+            return { destroy: () => unmountedStates.set(editor, view.state) };
+          },
         }),
       ];
     },
