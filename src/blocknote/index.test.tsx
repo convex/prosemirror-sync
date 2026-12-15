@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BlockNoteEditor } from "@blocknote/core";
 import { BlockNoteViewRaw } from "@blocknote/react";
+import { Transform } from "@tiptap/pm/transform";
 import type { SyncApi } from "../client/index.js";
 import { useBlockNoteSync } from "./index.js";
 
@@ -15,6 +16,8 @@ import { useBlockNoteSync } from "./index.js";
 type SubmitStepsArgs = { steps: string[] };
 
 const server = vi.hoisted(() => ({
+  // Steps other clients submitted after version 1.
+  steps: [] as string[],
   submittedSteps: [] as string[],
   submits: [] as (() => void)[],
   watching: 0,
@@ -32,9 +35,12 @@ vi.mock("convex/react", () => {
         server.watching++;
         return () => server.watching--;
       },
-      localQueryResult: () => 1,
+      localQueryResult: () => 1 + server.steps.length,
     }),
-    query: async () => ({ steps: [], clientIds: [] }),
+    query: async (_reference: unknown, args: { version: number }) => {
+      const steps = server.steps.slice(args.version - 1);
+      return { steps, clientIds: steps.map(() => "other-client") };
+    },
     // Each submitSteps waits until the test lets the server answer.
     mutation: (_reference: unknown, args: SubmitStepsArgs) =>
       new Promise((resolve) => {
@@ -54,6 +60,7 @@ vi.mock("convex/react", () => {
 });
 
 beforeEach(() => {
+  server.steps = [];
   server.submittedSteps = [];
   server.submits = [];
   server.watching = 0;
@@ -113,7 +120,7 @@ test("StrictMode's remount keeps the editor syncing", async () => {
   await act(async () => root.unmount());
 });
 
-test("hiding with Activity and showing again gives a working editor", async () => {
+test("hiding with Activity and showing again gives an editor that catches up and syncs", async () => {
   const { root } = await renderNote(
     <Activity mode="visible">
       <Note />
@@ -127,6 +134,11 @@ test("hiding with Activity and showing again gives a working editor", async () =
     ),
   );
   await act(() => new Promise((resolve) => setTimeout(resolve)));
+  // Another client types "x" while the note is hidden.
+  const { pmSchema } = BlockNoteEditor.create();
+  const doc = pmSchema.topNodeType.createAndFill()!;
+  const step = new Transform(doc).insert(3, pmSchema.text("x")).steps[0];
+  server.steps.push(JSON.stringify(step.toJSON()));
   await act(async () =>
     root.render(
       <Activity mode="visible">
@@ -139,6 +151,7 @@ test("hiding with Activity and showing again gives a working editor", async () =
   const editor = (
     view as unknown as { editor: BlockNoteEditor["_tiptapEditor"] }
   ).editor;
+  await vi.waitFor(() => expect(editor.state.doc.textContent).toBe("x"));
   editor.commands.insertContent("a");
   await vi.waitFor(() => expect(server.submits).toHaveLength(1));
   server.submits.shift()!();
