@@ -1,12 +1,8 @@
 import { useMemo } from "react";
 import type { SyncApi } from "../client/index.js";
 import { type UseSyncOptions, useTiptapSync } from "../tiptap/index.js";
-import {
-  type Block,
-  BlockNoteEditor,
-  type BlockNoteEditorOptions,
-  nodeToBlock,
-} from "@blocknote/core";
+import { BlockNoteEditor, type BlockNoteEditorOptions } from "@blocknote/core";
+import { snapshotToBlocks } from "./snapshot.js";
 import type { JSONContent } from "@tiptap/core";
 
 export type BlockNoteSyncOptions<Editor = BlockNoteEditor> = UseSyncOptions & {
@@ -77,17 +73,7 @@ export function useBlockNoteSync<Editor = BlockNoteEditor>(
       ...opts?.editorOptions,
       _headless: true,
     });
-    const blocks: Block<any, any, any>[] = [];
-
-    // Convert the prosemirror document to BlockNote blocks.
-    // inspired by https://github.com/TypeCellOS/BlockNote/blob/main/packages/server-util/src/context/ServerBlockNoteEditor.ts#L42
-    const pmNode = editor.pmSchema.nodeFromJSON(sync.initialContent);
-    if (pmNode.firstChild) {
-      pmNode.firstChild.descendants((node) => {
-        blocks.push(nodeToBlock(node, editor.pmSchema));
-        return false;
-      });
-    }
+    const blocks = snapshotToBlocks(sync.initialContent, editor.pmSchema);
     return BlockNoteEditor.create({
       ...opts?.editorOptions,
       _tiptapOptions: {

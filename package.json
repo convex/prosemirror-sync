@@ -104,9 +104,9 @@
     }
   },
   "devDependencies": {
-    "@blocknote/core": "0.51.3",
-    "@blocknote/mantine": "0.51.3",
-    "@blocknote/react": "0.51.3",
+    "@blocknote/core": "0.58.0",
+    "@blocknote/mantine": "0.58.0",
+    "@blocknote/react": "0.58.0",
     "@changesets/changelog-github": "2.0.1",
     "@changesets/cli": "3.1.0",
     "@convex-dev/eslint-plugin": "6.0.1",
