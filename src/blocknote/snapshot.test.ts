@@ -19,3 +19,8 @@ test("restores nested blocks, ids and inline styles from a synced snapshot", () 
   const target = BlockNoteEditor.create();
   expect(snapshotToBlocks(snapshot, target.pmSchema)).toEqual(source.document);
 });
+
+test("an empty snapshot leaves initial content to BlockNote", () => {
+  const editor = BlockNoteEditor.create();
+  expect(snapshotToBlocks({ type: "doc" }, editor.pmSchema)).toEqual([]);
+});

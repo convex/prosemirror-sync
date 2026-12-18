@@ -8,5 +8,7 @@ const convert: (doc: Node, schema: Schema) => Block<any, any, any>[] =
   docToBlocks;
 
 export function snapshotToBlocks(snapshot: Content, schema: Schema) {
-  return convert(schema.nodeFromJSON(snapshot), schema);
+  const doc = schema.nodeFromJSON(snapshot);
+  // BlockNote 0.31 assumes the document has a block group.
+  return doc.firstChild ? convert(doc, schema) : [];
 }
