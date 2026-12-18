@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SyncApi } from "../client/index.js";
 import { type UseSyncOptions, useTiptapSync } from "../tiptap/index.js";
 import {
@@ -71,6 +71,8 @@ export function useBlockNoteSync<Editor = BlockNoteEditor>(
       isLoading: false;
     } {
   const sync = useTiptapSync(syncApi, id, opts);
+  // Bumped to replace an editor that was destroyed while still in use.
+  const [generation, setGeneration] = useState(0);
   const editor = useMemo(() => {
     if (sync.initialContent === null) return null;
     const editor = BlockNoteEditor.create({
@@ -99,7 +101,39 @@ export function useBlockNoteSync<Editor = BlockNoteEditor>(
       },
       initialContent: blocks.length > 0 ? blocks : undefined,
     });
-  }, [sync.initialContent]);
+  }, [sync.initialContent, generation]);
+
+  // BlockNoteView only unmounts the editor's view, and BlockNote has no public
+  // destroy, so destroy the Tiptap editor once it's no longer used. That runs
+  // the sync extension's onDestroy, which stops the sync and submits any steps
+  // the server hasn't confirmed yet. The destroy waits a task so StrictMode's
+  // remount can keep the same editor.
+  const currentEditor = useRef<BlockNoteEditor | null>(null);
+  const scheduledDestroy = useRef<{
+    editor: BlockNoteEditor;
+    timeout: ReturnType<typeof setTimeout>;
+  }>(undefined);
+  useEffect(() => {
+    currentEditor.current = editor;
+    if (!editor) return;
+    if (scheduledDestroy.current?.editor === editor) {
+      clearTimeout(scheduledDestroy.current.timeout);
+    }
+    return () => {
+      scheduledDestroy.current = {
+        editor,
+        timeout: setTimeout(() => {
+          editor._tiptapEditor.destroy();
+          // No newer editor took over, so this component was hidden by
+          // <Activity> or unmounted. If hidden, it shows with a new editor;
+          // if unmounted, this does nothing.
+          if (currentEditor.current === editor) {
+            setGeneration((generation) => generation + 1);
+          }
+        }),
+      };
+    };
+  }, [editor]);
 
   if (sync.isLoading) {
     return {
