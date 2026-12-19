@@ -303,26 +303,27 @@ means local steps never made it to the server before the editor went away. If
 you haven't passed `onSyncError`, that one surfaces as an unhandled rejection
 rather than being dropped silently.
 
-A `SchemaMismatchError` means the server has steps that this editor's schema
-can't read, usually because a newer version of your app added a node or mark
+An `IncompatibleStepsError` means the server has steps that this editor can't
+read or apply, usually because a newer version of your app changed the schema
 while this tab stayed open. It is reported once and the editor stops syncing, so
 ask the user to reload:
 
 ```ts
 import {
-  SchemaMismatchError,
+  IncompatibleStepsError,
   useTiptapSync,
 } from "@convex-dev/prosemirror-sync/tiptap";
 
 const sync = useTiptapSync(api.example, "some-id", {
   onSyncError: (error) => {
-    if (error instanceof SchemaMismatchError) showReloadMessage();
+    if (error instanceof IncompatibleStepsError) showReloadMessage();
   },
 });
 ```
 
 Local edits made since the last sync stay in the editor but aren't sent, so a
-reload loses them.
+reload loses them. Don't reload automatically: if the stored steps are damaged,
+the error comes back after every reload. Its `cause` is the original error.
 
 A failed `latestVersion` query stops the sync until the query succeeds again. It
 is reported once per failed result, and without `onSyncError` it surfaces as an

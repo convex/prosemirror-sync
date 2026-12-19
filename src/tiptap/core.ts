@@ -15,15 +15,16 @@ const MAX_STEPS_SYNC = 1000;
 const SNAPSHOT_DEBOUNCE_MS = 1000;
 
 /**
- * The server has steps that this editor's schema can't read, usually because a
- * newer version of the app added a node or mark. An editor's schema is fixed,
- * so this editor stops syncing: the app has to load its newer version.
+ * The server has steps that this editor can't read or apply, usually because a
+ * newer version of the app changed the schema. Damaged steps look the same from
+ * here, so the error doesn't say which it was; `cause` has the original error.
+ * Another try would fail on the same steps, so the editor stops syncing.
  */
-export class SchemaMismatchError extends Error {
+export class IncompatibleStepsError extends Error {
   readonly cause: unknown;
   constructor(cause: unknown) {
-    super("The editor's schema can't read steps from the server");
-    this.name = "SchemaMismatchError";
+    super("The editor can't apply the server's steps");
+    this.name = "IncompatibleStepsError";
     this.cause = cause;
   }
 }
@@ -43,8 +44,8 @@ export type UseSyncOptions = {
    * away. Without a handler that one surfaces as an unhandled rejection
    * rather than being dropped silently.
    *
-   * A `SchemaMismatchError` means that the editor's schema can't read the
-   * server's steps. It is reported once, and the editor stops syncing.
+   * An `IncompatibleStepsError` means that the editor can't apply the server's
+   * steps. It is reported once, and the editor stops syncing.
    *
    * A failed `latestVersion` query stops the sync until the query succeeds
    * again. It is reported once per failed result, and without a handler it
@@ -142,12 +143,12 @@ export function syncExtension(
   >();
   // The server version each editor's latest sync read.
   const readVersions = new Map<Editor, number | null>();
-  // Editors that stopped syncing on a `SchemaMismatchError`. Another try would
-  // fetch the same steps and report the same error, on every local edit.
-  const mismatched = new WeakSet<Editor>();
+  // Editors that stopped syncing on an `IncompatibleStepsError`. Another try
+  // would fetch the same steps and report the same error, on every local edit.
+  const stopped = new WeakSet<Editor>();
 
   async function trySync(editor: Editor) {
-    if (mismatched.has(editor)) {
+    if (stopped.has(editor)) {
       return;
     }
     let serverVersion;
@@ -202,8 +203,8 @@ export function syncExtension(
         trySubmitSnapshot(version, content);
       }
     } catch (error) {
-      if (error instanceof SchemaMismatchError) {
-        mismatched.add(editor);
+      if (error instanceof IncompatibleStepsError) {
+        stopped.add(editor);
       }
       if (opts?.onSyncError) {
         opts.onSyncError(error as Error);
@@ -378,9 +379,9 @@ async function doSync(
     // with a version gap, which no client can read past.
     const skip = collab.getVersion(editor.state) - version;
     if (skip >= 0 && skip < steps.steps.length) {
-      receiveSteps(
+      receiveServerSteps(
         editor,
-        parseServerSteps(editor, steps.steps.slice(skip)),
+        steps.steps.slice(skip),
         steps.clientIds.slice(skip),
       );
     }
@@ -413,10 +414,12 @@ async function doSync(
     if (result.status === "synced") {
       anyChanges = true;
       // We replay the steps locally to avoid refetching them.
-      receiveSteps(
-        editor,
-        steps.map((step) => Step.fromJSON(editor.schema, JSON.parse(step))),
-        steps.map(() => sendable.clientID),
+      editor.view.dispatch(
+        receiveTransaction(
+          editor,
+          steps.map((step) => Step.fromJSON(editor.schema, JSON.parse(step))),
+          steps.map(() => sendable.clientID),
+        ),
       );
       log("Synced", {
         steps,
@@ -426,11 +429,7 @@ async function doSync(
       continue;
     }
     if (result.status === "needs-rebase") {
-      receiveSteps(
-        editor,
-        parseServerSteps(editor, result.steps),
-        result.clientIds,
-      );
+      receiveServerSteps(editor, result.steps, result.clientIds);
       log("Rebased", {
         steps,
         newVersion: collab.getVersion(editor.state),
@@ -440,27 +439,34 @@ async function doSync(
   return anyChanges;
 }
 
-function parseServerSteps(editor: Editor, steps: string[]) {
-  return steps.map((step) => {
-    const json = JSON.parse(step);
-    try {
-      return Step.fromJSON(editor.schema, json);
-    } catch (error) {
-      throw new SchemaMismatchError(error);
-    }
-  });
+function receiveServerSteps(
+  editor: Editor,
+  steps: string[],
+  clientIds: (string | number)[],
+) {
+  let transaction;
+  try {
+    transaction = receiveTransaction(
+      editor,
+      steps.map((step) => Step.fromJSON(editor.schema, JSON.parse(step))),
+      clientIds,
+    );
+  } catch (error) {
+    throw new IncompatibleStepsError(error);
+  }
+  // Outside the `try`: an error from a plugin or the view isn't about the steps,
+  // and another try can succeed.
+  editor.view.dispatch(transaction);
 }
 
-function receiveSteps(
+function receiveTransaction(
   editor: Editor,
   steps: Step[],
   clientIds: (string | number)[],
 ) {
-  editor.view.dispatch(
-    collab.receiveTransaction(editor.state, steps, clientIds, {
-      mapSelectionBackward: true,
-    }),
-  );
+  return collab.receiveTransaction(editor.state, steps, clientIds, {
+    mapSelectionBackward: true,
+  });
 }
 
 // How many rebase rounds the post-destroy flush attempts before giving up and

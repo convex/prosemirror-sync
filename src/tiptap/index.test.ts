@@ -16,11 +16,11 @@ import { api } from "../component/_generated/api.js";
 import type { SyncApi } from "../client/index.js";
 import {
   _flushPendingSteps,
-  SchemaMismatchError,
+  IncompatibleStepsError,
   syncExtension,
 } from "./core.js";
 import {
-  SchemaMismatchError as ReactSchemaMismatchError,
+  IncompatibleStepsError as ReactIncompatibleStepsError,
   syncExtension as reactSyncExtension,
 } from "./index.js";
 
@@ -521,20 +521,25 @@ describe("onDestroy error reporting", () => {
   });
 });
 
-describe("steps the schema can't read", () => {
-  // A newer version of the app has a node that `schema` lacks.
-  const newerStep = JSON.stringify({
+describe("server steps the editor can't apply", () => {
+  const insert = (node: object) => ({
     stepType: "replace",
     from: 0,
     to: 0,
-    slice: { content: [{ type: "callout" }] },
+    slice: { content: [node] },
   });
+  // A newer version of the app has a node that `schema` lacks.
+  const newerStep = JSON.stringify(insert({ type: "callout" }));
 
   /**
    * Syncs an editor that has an unsent edit, then tries again for a local edit
    * and for a new version. Returns the errors it reported.
    */
-  async function syncErrors(serverVersion: number, client: object) {
+  async function syncErrors(
+    serverVersion: number,
+    client: object,
+    editor = liveEditor(typeText(stateAt(1, "me"), "local")),
+  ) {
     const errors: Error[] = [];
     const { onUpdate, update } = versionSubscription(() => serverVersion);
     const hooks = syncExtension(
@@ -547,13 +552,13 @@ describe("steps the schema can't read", () => {
       onCreate: (this: { editor: Editor }) => void;
       onUpdate: (this: { editor: Editor }) => void;
     };
-    const editor = liveEditor(typeText(stateAt(1, "me"), "local"));
     const context = { editor: editor as unknown as Editor };
     hooks.onCreate.call(context);
     await vi.waitFor(() => expect(errors).not.toEqual([]));
 
     editor.state = typeText(editor.state, "more ");
     hooks.onUpdate.call(context);
+    await nextTask();
     serverVersion++;
     update();
     await nextTask();
@@ -563,32 +568,60 @@ describe("steps the schema can't read", () => {
     return errors;
   }
 
-  test("stops syncing and reports them once when catching up", async () => {
-    const query = vi.fn(async () => ({
-      steps: [newerStep],
-      clientIds: ["other"],
-    }));
+  test.each([
+    ["have an unknown node", newerStep, "Unknown node type: callout"],
+    [
+      "break the schema's content rules",
+      JSON.stringify(insert({ type: "text", text: "loose" })),
+      "Invalid content for node doc",
+    ],
+    [
+      "are malformed",
+      JSON.stringify({ stepType: "replace" }),
+      "Invalid input for ReplaceStep.fromJSON",
+    ],
+    ["aren't JSON", "{", "JSON"],
+  ])("stops syncing and reports once when they %s", async (_, step, cause) => {
+    const query = vi.fn(async () => ({ steps: [step], clientIds: ["other"] }));
     const errors = await syncErrors(2, { query });
-    expect(errors).toEqual([expect.any(SchemaMismatchError)]);
-    expect((errors[0] as SchemaMismatchError).cause).toEqual(
-      new RangeError("Unknown node type: callout"),
+    expect(errors).toEqual([expect.any(IncompatibleStepsError)]);
+    expect(String((errors[0] as IncompatibleStepsError).cause)).toContain(
+      cause,
     );
     expect(query).toHaveBeenCalledOnce();
   });
 
-  test("stops syncing and reports them once when rebasing", async () => {
+  test("stops syncing and reports once when rebasing", async () => {
     const mutation = vi.fn(async () => ({
       status: "needs-rebase",
       steps: [newerStep],
       clientIds: ["other"],
     }));
     const errors = await syncErrors(1, { mutation });
-    expect(errors).toEqual([expect.any(SchemaMismatchError)]);
+    expect(errors).toEqual([expect.any(IncompatibleStepsError)]);
     expect(mutation).toHaveBeenCalledOnce();
   });
 
+  test("keeps trying when the view fails, not the steps", async () => {
+    const editor = liveEditor(typeText(stateAt(1, "me"), "local"));
+    const failure = new Error("A node view failed");
+    editor.view.dispatch = () => {
+      throw failure;
+    };
+    const step = JSON.stringify(
+      insert({
+        type: "paragraph",
+        content: [{ type: "text", text: "theirs" }],
+      }),
+    );
+    const query = vi.fn(async () => ({ steps: [step], clientIds: ["other"] }));
+    const errors = await syncErrors(2, { query }, editor);
+    expect(errors).toEqual([failure, failure, failure]);
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
   test("both entries export the same error", () => {
-    expect(ReactSchemaMismatchError).toBe(SchemaMismatchError);
+    expect(ReactIncompatibleStepsError).toBe(IncompatibleStepsError);
   });
 });
 
