@@ -39,10 +39,12 @@ export type UseSyncOptions = {
    * the next local change or update from the server, and a failed snapshot
    * submit costs nothing since snapshots only save replaying steps.
    *
-   * The exception is "Unsynced steps could not be flushed after destroy",
-   * which means local steps never reached the server before the editor went
-   * away. Without a handler that one surfaces as an unhandled rejection
-   * rather than being dropped silently.
+   * There are three exceptions.
+   *
+   * "Unsynced steps could not be flushed after destroy" means that local steps
+   * never reached the server before the editor went away. Without a handler
+   * that one surfaces as an unhandled rejection rather than being dropped
+   * silently.
    *
    * An `IncompatibleStepsError` means that the editor can't apply the server's
    * steps. It is reported once, and the editor stops syncing.

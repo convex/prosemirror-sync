@@ -298,10 +298,12 @@ next local change or update from the server. A failed snapshot submit in
 particular costs nothing: snapshots only save replaying steps, and the next one
 supersedes it.
 
-The exception is `"Unsynced steps could not be flushed after destroy"`, which
-means local steps never made it to the server before the editor went away. If
-you haven't passed `onSyncError`, that one surfaces as an unhandled rejection
-rather than being dropped silently.
+There are three exceptions.
+
+`"Unsynced steps could not be flushed after destroy"` means local steps never
+made it to the server before the editor went away. If you haven't passed
+`onSyncError`, that one surfaces as an unhandled rejection rather than being
+dropped silently.
 
 An `IncompatibleStepsError` means the server has steps that this editor can't
 read or apply, usually because a newer version of your app changed the schema
