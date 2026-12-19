@@ -14,6 +14,20 @@ import type { SyncApi } from "../client/index.js";
 const MAX_STEPS_SYNC = 1000;
 const SNAPSHOT_DEBOUNCE_MS = 1000;
 
+/**
+ * The server has steps that this editor's schema can't read, usually because a
+ * newer version of the app added a node or mark. An editor's schema is fixed,
+ * so this editor stops syncing: the app has to load its newer version.
+ */
+export class SchemaMismatchError extends Error {
+  readonly cause: unknown;
+  constructor(cause: unknown) {
+    super("The editor's schema can't read steps from the server");
+    this.name = "SchemaMismatchError";
+    this.cause = cause;
+  }
+}
+
 export type UseSyncOptions = {
   /**
    * Called when syncing fails, including for background work that has no
@@ -28,6 +42,9 @@ export type UseSyncOptions = {
    * which means local steps never reached the server before the editor went
    * away. Without a handler that one surfaces as an unhandled rejection
    * rather than being dropped silently.
+   *
+   * A `SchemaMismatchError` means that the editor's schema can't read the
+   * server's steps. It is reported once, and the editor stops syncing.
    *
    * A failed `latestVersion` query stops the sync until the query succeeds
    * again. It is reported once per failed result, and without a handler it
@@ -125,8 +142,14 @@ export function syncExtension(
   >();
   // The server version each editor's latest sync read.
   const readVersions = new Map<Editor, number | null>();
+  // Editors that stopped syncing on a `SchemaMismatchError`. Another try would
+  // fetch the same steps and report the same error, on every local edit.
+  const mismatched = new WeakSet<Editor>();
 
   async function trySync(editor: Editor) {
+    if (mismatched.has(editor)) {
+      return;
+    }
     let serverVersion;
     try {
       serverVersion = subscriptions.get(editor)?.getCurrentValue();
@@ -179,6 +202,9 @@ export function syncExtension(
         trySubmitSnapshot(version, content);
       }
     } catch (error) {
+      if (error instanceof SchemaMismatchError) {
+        mismatched.add(editor);
+      }
       if (opts?.onSyncError) {
         opts.onSyncError(error as Error);
       } else {
@@ -354,9 +380,7 @@ async function doSync(
     if (skip >= 0 && skip < steps.steps.length) {
       receiveSteps(
         editor,
-        steps.steps
-          .slice(skip)
-          .map((step) => Step.fromJSON(editor.schema, JSON.parse(step))),
+        parseServerSteps(editor, steps.steps.slice(skip)),
         steps.clientIds.slice(skip),
       );
     }
@@ -404,9 +428,7 @@ async function doSync(
     if (result.status === "needs-rebase") {
       receiveSteps(
         editor,
-        result.steps.map((step) =>
-          Step.fromJSON(editor.schema, JSON.parse(step)),
-        ),
+        parseServerSteps(editor, result.steps),
         result.clientIds,
       );
       log("Rebased", {
@@ -416,6 +438,17 @@ async function doSync(
     }
   }
   return anyChanges;
+}
+
+function parseServerSteps(editor: Editor, steps: string[]) {
+  return steps.map((step) => {
+    const json = JSON.parse(step);
+    try {
+      return Step.fromJSON(editor.schema, json);
+    } catch (error) {
+      throw new SchemaMismatchError(error);
+    }
+  });
 }
 
 function receiveSteps(

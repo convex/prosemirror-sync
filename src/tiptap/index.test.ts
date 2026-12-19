@@ -14,8 +14,15 @@ import * as collab from "prosemirror-collab";
 import componentSchema from "../component/schema.js";
 import { api } from "../component/_generated/api.js";
 import type { SyncApi } from "../client/index.js";
-import { _flushPendingSteps, syncExtension } from "./core.js";
-import { syncExtension as reactSyncExtension } from "./index.js";
+import {
+  _flushPendingSteps,
+  SchemaMismatchError,
+  syncExtension,
+} from "./core.js";
+import {
+  SchemaMismatchError as ReactSchemaMismatchError,
+  syncExtension as reactSyncExtension,
+} from "./index.js";
 
 const modules = import.meta.glob("../component/**/*.*s");
 
@@ -511,6 +518,77 @@ describe("onDestroy error reporting", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(errors).toEqual([]);
+  });
+});
+
+describe("steps the schema can't read", () => {
+  // A newer version of the app has a node that `schema` lacks.
+  const newerStep = JSON.stringify({
+    stepType: "replace",
+    from: 0,
+    to: 0,
+    slice: { content: [{ type: "callout" }] },
+  });
+
+  /**
+   * Syncs an editor that has an unsent edit, then tries again for a local edit
+   * and for a new version. Returns the errors it reported.
+   */
+  async function syncErrors(serverVersion: number, client: object) {
+    const errors: Error[] = [];
+    const { onUpdate, update } = versionSubscription(() => serverVersion);
+    const hooks = syncExtension(
+      { ...client, onUpdate } as unknown as ConvexClient,
+      "doc",
+      syncApi,
+      { initialContent: { type: "doc", content: [] }, initialVersion: 1 },
+      { onSyncError: (error) => errors.push(error) },
+    ).config as unknown as {
+      onCreate: (this: { editor: Editor }) => void;
+      onUpdate: (this: { editor: Editor }) => void;
+    };
+    const editor = liveEditor(typeText(stateAt(1, "me"), "local"));
+    const context = { editor: editor as unknown as Editor };
+    hooks.onCreate.call(context);
+    await vi.waitFor(() => expect(errors).not.toEqual([]));
+
+    editor.state = typeText(editor.state, "more ");
+    hooks.onUpdate.call(context);
+    serverVersion++;
+    update();
+    await nextTask();
+    // The edits are still there, and still unsent.
+    expect(editor.state.doc.textContent).toBe("more local");
+    expect(collab.sendableSteps(editor.state)?.steps).toHaveLength(2);
+    return errors;
+  }
+
+  test("stops syncing and reports them once when catching up", async () => {
+    const query = vi.fn(async () => ({
+      steps: [newerStep],
+      clientIds: ["other"],
+    }));
+    const errors = await syncErrors(2, { query });
+    expect(errors).toEqual([expect.any(SchemaMismatchError)]);
+    expect((errors[0] as SchemaMismatchError).cause).toEqual(
+      new RangeError("Unknown node type: callout"),
+    );
+    expect(query).toHaveBeenCalledOnce();
+  });
+
+  test("stops syncing and reports them once when rebasing", async () => {
+    const mutation = vi.fn(async () => ({
+      status: "needs-rebase",
+      steps: [newerStep],
+      clientIds: ["other"],
+    }));
+    const errors = await syncErrors(1, { mutation });
+    expect(errors).toEqual([expect.any(SchemaMismatchError)]);
+    expect(mutation).toHaveBeenCalledOnce();
+  });
+
+  test("both entries export the same error", () => {
+    expect(ReactSchemaMismatchError).toBe(SchemaMismatchError);
   });
 });
 
