@@ -13,7 +13,7 @@ import {
   syncExtension as syncExtensionCore,
 } from "./core.js";
 
-export type { UseSyncOptions } from "./core.js";
+export { IncompatibleStepsError, type UseSyncOptions } from "./core.js";
 
 export function useTiptapSync(
   syncApi: SyncApi,
